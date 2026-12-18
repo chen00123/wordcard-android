@@ -61,6 +61,7 @@ public class MainActivity extends Activity {
 
     private SharedPreferences prefs;
     private TextToSpeech tts;
+    private boolean ttsReady = false;
     private LinearLayout content;
     private TextView subTitle;
     private final TextView[] navViews = new TextView[5];
@@ -136,7 +137,12 @@ public class MainActivity extends Activity {
         state = load();
         tts = new TextToSpeech(this, new TextToSpeech.OnInitListener() {
             @Override public void onInit(int status) {
-                if (status == TextToSpeech.SUCCESS) applyTtsConfig();
+                if (status == TextToSpeech.SUCCESS) {
+                    ttsReady = true;
+                    applyTtsConfig();
+                } else {
+                    ttsReady = false;
+                }
             }
         });
 
@@ -213,17 +219,24 @@ public class MainActivity extends Activity {
     }
 
     private void applyTtsConfig() {
-        if (tts == null) return;
+        if (tts == null || !ttsReady) return;
         Locale loc = "uk".equals(state.accent) ? Locale.UK : Locale.US;
         int avail = tts.isLanguageAvailable(loc);
-        if (avail < 0) loc = Locale.US;
+        if (avail < 0) {
+            loc = Locale.US;
+            avail = tts.isLanguageAvailable(loc);
+        }
+        if (avail < 0) return;
         tts.setLanguage(loc);
         tts.setSpeechRate(state.speechRate);
     }
 
     private void speak(String s) {
         if (tts == null || s == null || s.trim().isEmpty()) return;
-        applyTtsConfig();
+        if (!ttsReady) {
+            toast("语音引擎未就绪，请稍后再试或检查系统语音设置");
+            return;
+        }
         tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "wordcard");
     }
 
@@ -472,10 +485,10 @@ public class MainActivity extends Activity {
         sound.addView(text("口音（点卡片上的音标 / 例句即可朗读）"));
         LinearLayout accentRow = new LinearLayout(this); accentRow.setOrientation(LinearLayout.HORIZONTAL);
         Button bus = outlineButton("美式 en-US", C_PRIMARY, new View.OnClickListener() {
-            @Override public void onClick(View v) { state.accent = "us"; save(); applyTtsConfig(); toast("已切换美式发音"); speak("American accent"); }
+            @Override public void onClick(View v) { state.accent = "us"; save(); applyTtsConfig(); toast("已切换美式发音"); }
         });
         Button buk = outlineButton("英式 en-GB", C_PRIMARY, new View.OnClickListener() {
-            @Override public void onClick(View v) { state.accent = "uk"; save(); applyTtsConfig(); toast("已切换英式发音"); speak("British accent"); }
+            @Override public void onClick(View v) { state.accent = "uk"; save(); applyTtsConfig(); toast("已切换英式发音"); }
         });
         bus.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         buk.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -489,7 +502,7 @@ public class MainActivity extends Activity {
         for (int i = 0; i < rateLabels.length; i++) {
             final float rv = rateValues[i];
             Button rb = outlineButton(rateLabels[i], C_PRIMARY, new View.OnClickListener() {
-                @Override public void onClick(View v) { state.speechRate = rv; save(); applyTtsConfig(); toast("语速已设为 " + rv + "x"); speak("Speech rate"); }
+                @Override public void onClick(View v) { state.speechRate = rv; save(); applyTtsConfig(); toast("语速已设为 " + rv + "x"); }
             });
             rb.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             rateRow.addView(rb);
@@ -544,7 +557,7 @@ public class MainActivity extends Activity {
             schedule(p, q); state.progress.put(w.id, p); t[1]++;
             if (q == 1) session.again++; else if (q == 3) session.good++; else session.known++;
         }
-        save(); session.pos++; session.revealed = false; renderSession();
+        save(); session.pos++; session.revealed = false; render();
     }
 
     private void renderSession() {
