@@ -11,10 +11,12 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.MediaPlayer;
+import android.media.PlaybackParams;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
-import android.speech.tts.TextToSpeech;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -32,7 +34,12 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -60,8 +67,8 @@ public class MainActivity extends Activity {
     private static final int C_SOFT_BLUE = 0xFFEAF0FF;
 
     private SharedPreferences prefs;
-    private TextToSpeech tts;
-    private boolean ttsReady = false;
+    private MediaPlayer mediaPlayer;
+    private File voiceDir;
     private LinearLayout content;
     private TextView subTitle;
     private final TextView[] navViews = new TextView[5];
@@ -135,16 +142,8 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("wordcard", MODE_PRIVATE);
         state = load();
-        tts = new TextToSpeech(this, new TextToSpeech.OnInitListener() {
-            @Override public void onInit(int status) {
-                if (status == TextToSpeech.SUCCESS) {
-                    ttsReady = true;
-                    applyTtsConfig();
-                } else {
-                    ttsReady = false;
-                }
-            }
-        });
+        voiceDir = new File(getCacheDir(), "voice");
+        if (!voiceDir.exists()) voiceDir.mkdirs();
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -214,30 +213,138 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (tts != null) { tts.stop(); tts.shutdown(); }
+        releasePlayer();
         super.onDestroy();
     }
 
-    private void applyTtsConfig() {
-        if (tts == null || !ttsReady) return;
-        Locale loc = "uk".equals(state.accent) ? Locale.UK : Locale.US;
-        int avail = tts.isLanguageAvailable(loc);
-        if (avail < 0) {
-            loc = Locale.US;
-            avail = tts.isLanguageAvailable(loc);
+    private void releasePlayer() {
+        if (mediaPlayer != null) {
+            try { if (mediaPlayer.isPlaying()) mediaPlayer.stop(); } catch (Exception ignored) { }
+            try { mediaPlayer.release(); } catch (Exception ignored) { }
+            mediaPlayer = null;
         }
-        if (avail < 0) return;
-        tts.setLanguage(loc);
-        tts.setSpeechRate(state.speechRate);
     }
 
-    private void speak(String s) {
-        if (tts == null || s == null || s.trim().isEmpty()) return;
-        if (!ttsReady) {
-            toast("语音引擎未就绪，请稍后再试或检查系统语音设置");
+    // ---------- 自建发音：网络获取真人音频 + 本地缓存 + MediaPlayer 播放 ----------
+
+    // 缓存文件名：按文本 + 口音生成，避免英美音混用
+    private File voiceFile(String text, String accent) {
+        String name = "v_" + accent + "_" + md5(text) + ".mp3";
+        return new File(voiceDir, name);
+    }
+
+    private String md5(String s) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("MD5");
+            byte[] bytes = md.digest(s.getBytes("UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : bytes) {
+                sb.append(Character.forDigit((b >> 4) & 0xF, 16));
+                sb.append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return "n" + Math.abs(s.hashCode());
+        }
+    }
+
+    private void speak(final String s) {
+        if (s == null || s.trim().isEmpty()) return;
+        final String text = s.trim();
+        final String accent = state.accent;
+        File cached = voiceFile(text, accent);
+        if (cached.exists() && cached.length() > 100) {
+            playFile(cached);
             return;
         }
-        tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "wordcard");
+        toast("正在获取发音…");
+        new Thread(new Runnable() {
+            @Override public void run() {
+                byte[] data = fetchVoice(text, accent);
+                if (data != null) {
+                    File f = voiceFile(text, accent);
+                    try {
+                        FileOutputStream fos = new FileOutputStream(f);
+                        fos.write(data);
+                        fos.close();
+                        final File ready = f;
+                        runOnUiThread(new Runnable() {
+                            @Override public void run() { playFile(ready); }
+                        });
+                        return;
+                    } catch (Exception ignored) { }
+                }
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        toast("发音获取失败，请检查网络后重试");
+                    }
+                });
+            }
+        }).start();
+    }
+
+    // 从网络获取真人发音 MP3；有道公开词典发音接口，英式 type=1 / 美式 type=2
+    private byte[] fetchVoice(String text, String accent) {
+        HttpURLConnection conn = null;
+        try {
+            String type = "uk".equals(accent) ? "1" : "2";
+            String url = "https://dict.youdao.com/dictvoice?audio="
+                    + URLEncoder.encode(text, "UTF-8") + "&type=" + type;
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(12000);
+            conn.setRequestMethod("GET");
+            conn.setDoInput(true);
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) return null;
+            InputStream is = conn.getInputStream();
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
+            is.close();
+            byte[] data = bos.toByteArray();
+            return data.length > 100 ? data : null;
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private void playFile(File f) {
+        try {
+            releasePlayer();
+            mediaPlayer = new MediaPlayer();
+            mediaPlayer.setDataSource(f.getAbsolutePath());
+            mediaPlayer.prepare();
+            applyRate(mediaPlayer);
+            mediaPlayer.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+                @Override public void onCompletion(MediaPlayer mp) { releasePlayer(); }
+            });
+            mediaPlayer.start();
+        } catch (Exception e) {
+            toast("播放失败：" + e.getMessage());
+            releasePlayer();
+        }
+    }
+
+    private void applyRate(MediaPlayer mp) {
+        if (mp == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= 23) {
+                PlaybackParams pp = new PlaybackParams();
+                pp.setSpeed(state.speechRate);
+                mp.setPlaybackParams(pp);
+            }
+        } catch (Exception ignored) { }
+    }
+
+    // 估算已缓存发音数量
+    private int cachedVoiceCount() {
+        if (voiceDir == null || !voiceDir.exists()) return 0;
+        File[] fs = voiceDir.listFiles();
+        return fs == null ? 0 : fs.length;
     }
 
     private int dip(int dp) { return (int) (dp * getResources().getDisplayMetrics().density); }
@@ -482,13 +589,18 @@ public class MainActivity extends Activity {
         LinearLayout sound = card();
         TextView sh = text("🔊 发音设置"); sh.setTypeface(Typeface.DEFAULT_BOLD);
         sound.addView(sh);
+        sound.addView(text("真人发音 · 首次联网获取，之后自动缓存（已缓存 " + cachedVoiceCount() + " 条）"));
         sound.addView(text("口音（点卡片上的音标 / 例句即可朗读）"));
         LinearLayout accentRow = new LinearLayout(this); accentRow.setOrientation(LinearLayout.HORIZONTAL);
         Button bus = outlineButton("美式 en-US", C_PRIMARY, new View.OnClickListener() {
-            @Override public void onClick(View v) { state.accent = "us"; save(); applyTtsConfig(); toast("已切换美式发音"); }
+            @Override public void onClick(View v) {
+                state.accent = "us"; save(); toast("已切换美式发音"); speak("word");
+            }
         });
         Button buk = outlineButton("英式 en-GB", C_PRIMARY, new View.OnClickListener() {
-            @Override public void onClick(View v) { state.accent = "uk"; save(); applyTtsConfig(); toast("已切换英式发音"); }
+            @Override public void onClick(View v) {
+                state.accent = "uk"; save(); toast("已切换英式发音"); speak("word");
+            }
         });
         bus.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         buk.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -502,12 +614,14 @@ public class MainActivity extends Activity {
         for (int i = 0; i < rateLabels.length; i++) {
             final float rv = rateValues[i];
             Button rb = outlineButton(rateLabels[i], C_PRIMARY, new View.OnClickListener() {
-                @Override public void onClick(View v) { state.speechRate = rv; save(); applyTtsConfig(); toast("语速已设为 " + rv + "x"); }
+                @Override public void onClick(View v) { state.speechRate = rv; save(); toast("语速已设为 " + rv + "x"); }
             });
             rb.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             rateRow.addView(rb);
         }
         sound.addView(rateRow);
+        spaceIn(sound, 10);
+        sound.addView(text("说明：发音来自网络词典音频并缓存在本机，无需系统 TTS；已缓存的词离线也能朗读。"));
         add(sound);
     }
 
