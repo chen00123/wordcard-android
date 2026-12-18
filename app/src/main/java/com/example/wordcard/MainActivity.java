@@ -5,11 +5,17 @@ import android.app.AlertDialog;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.database.Cursor;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Bundle;
+import android.provider.OpenableColumns;
 import android.speech.tts.TextToSpeech;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
@@ -25,6 +31,8 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -37,12 +45,30 @@ import java.util.Random;
 
 public class MainActivity extends Activity {
     private static final long DAY = 86400000L;
+    private static final int REQ_PICK_TXT = 1001;
+
+    private static final int C_PRIMARY = 0xFF4F6EF7;
+    private static final int C_PRIMARY_DARK = 0xFF3550C4;
+    private static final int C_BG = 0xFFF4F6FB;
+    private static final int C_CARD = 0xFFFFFFFF;
+    private static final int C_TEXT = 0xFF1F2937;
+    private static final int C_TEXT2 = 0xFF6B7280;
+    private static final int C_LINE = 0xFFE5E7EB;
+    private static final int C_GREEN = 0xFF0FA47A;
+    private static final int C_AMBER = 0xFFE0930B;
+    private static final int C_RED = 0xFFE5484D;
+    private static final int C_SOFT_BLUE = 0xFFEAF0FF;
+
     private SharedPreferences prefs;
     private TextToSpeech tts;
     private LinearLayout content;
+    private TextView subTitle;
+    private final TextView[] navViews = new TextView[5];
     private String tab = "today";
     private Session session;
     private AppState state;
+    private ArrayList<Word> pendingImport;
+    private String pendingImportName;
 
     static class Word {
         String id, word, phonetic, meaning, example;
@@ -112,48 +138,70 @@ public class MainActivity extends Activity {
             }
         });
 
-        ScrollView sv = new ScrollView(this);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        int pad = dip(16);
-        root.setPadding(pad, pad, pad, pad);
+        root.setBackgroundColor(C_BG);
+        root.addView(buildHeader());
 
-        TextView title = new TextView(this);
-        title.setText("词卡");
-        title.setTextSize(20);
-        root.addView(title);
-        TextView hint = new TextView(this);
-        hint.setText("本地版 · 背词 + 间隔复习");
-        hint.setTextSize(12);
-        root.addView(hint);
+        ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(C_BG);
+        content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dip(16), dip(16), dip(16), dip(16));
+        sv.addView(content);
+        root.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(buildNav());
+        setContentView(root);
+        save();
+        render();
+    }
 
+    private View buildHeader() {
+        LinearLayout h = new LinearLayout(this);
+        h.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable gd = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{C_PRIMARY, C_PRIMARY_DARK});
+        h.setBackground(gd);
+        h.setPadding(dip(20), dip(22), dip(20), dip(22));
+        TextView t = new TextView(this);
+        t.setText("词卡");
+        t.setTextColor(Color.WHITE);
+        t.setTextSize(24);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        h.addView(t);
+        subTitle = new TextView(this);
+        subTitle.setTextColor(0xCCFFFFFF);
+        subTitle.setTextSize(13);
+        h.addView(subTitle);
+        return h;
+    }
+
+    private View buildNav() {
         LinearLayout nav = new LinearLayout(this);
         nav.setOrientation(LinearLayout.HORIZONTAL);
+        nav.setBackgroundColor(Color.WHITE);
+        nav.setPadding(dip(4), dip(8), dip(4), dip(8));
         String[] keys = {"today", "study", "review", "deck", "stats"};
         String[] labels = {"今日", "背新词", "复习", "词库", "统计"};
         for (int i = 0; i < keys.length; i++) {
             final String k = keys[i];
-            Button b = new Button(this);
-            b.setText(labels[i]);
-            b.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            b.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) {
+            TextView v = new TextView(this);
+            v.setText(labels[i]);
+            v.setTextSize(12);
+            v.setGravity(Gravity.CENTER);
+            v.setPadding(dip(4), dip(10), dip(4), dip(10));
+            v.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            v.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View view) {
                     if (!k.equals("study") && !k.equals("review")) session = null;
                     tab = k;
                     render();
                 }
             });
-            nav.addView(b);
+            navViews[i] = v;
+            nav.addView(v);
         }
-        root.addView(nav);
-
-        content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        root.addView(content);
-        sv.addView(root);
-        setContentView(sv);
-        save();
-        render();
+        return nav;
     }
 
     @Override
@@ -163,13 +211,6 @@ public class MainActivity extends Activity {
     }
 
     private int dip(int dp) { return (int) (dp * getResources().getDisplayMetrics().density); }
-    private void add(View v) { content.addView(v); }
-    private void space(int dp) { View v = new View(this); v.setLayoutParams(new LinearLayout.LayoutParams(1, dip(dp))); add(v); }
-    private TextView text(String s) { TextView t = new TextView(this); t.setText(s); return t; }
-    private Button button(String s, View.OnClickListener l) {
-        Button b = new Button(this); b.setText(s); b.setOnClickListener(l); return b;
-    }
-    private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
 
     private AppState defaults() {
         AppState s = new AppState();
@@ -318,28 +359,86 @@ public class MainActivity extends Activity {
 
     private void render() {
         content.removeAllViews();
+        String[] subs = {"今日计划 · 坚持每一天", "背新词 · 卡片速记", "间隔复习 · 对抗遗忘",
+                "词库管理 · 自定义内容", "学习统计 · 看得见的进步"};
+        subTitle.setText(subs[tabIndex()]);
+        for (int i = 0; i < navViews.length; i++) {
+            boolean on = i == tabIndex();
+            navViews[i].setTextColor(on ? C_PRIMARY : C_TEXT2);
+            navViews[i].setTypeface(on ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            GradientDrawable gd = new GradientDrawable();
+            gd.setColor(on ? C_SOFT_BLUE : Color.TRANSPARENT);
+            gd.setCornerRadius(dip(20));
+            navViews[i].setBackground(gd);
+        }
         if ("today".equals(tab)) renderToday();
         else if ("study".equals(tab) || "review".equals(tab)) renderSession();
         else if ("deck".equals(tab)) renderDeck();
         else renderStats();
     }
 
+    private int tabIndex() {
+        String[] keys = {"today", "study", "review", "deck", "stats"};
+        for (int i = 0; i < keys.length; i++) if (keys[i].equals(tab)) return i;
+        return 0;
+    }
+
+    private void statCard(LinearLayout parent, String value, String label, int color) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setGravity(Gravity.CENTER);
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(Color.WHITE);
+        gd.setCornerRadius(dip(14));
+        gd.setStroke(dip(1), C_LINE);
+        c.setBackground(gd);
+        c.setPadding(dip(6), dip(14), dip(6), dip(14));
+        c.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView v = new TextView(this);
+        v.setText(value); v.setTextSize(22); v.setTextColor(color); v.setGravity(Gravity.CENTER);
+        v.setTypeface(Typeface.DEFAULT_BOLD);
+        TextView l = new TextView(this);
+        l.setText(label); l.setTextSize(11); l.setTextColor(C_TEXT2); l.setGravity(Gravity.CENTER);
+        c.addView(v); c.addView(l);
+        parent.addView(c);
+    }
+
     private void renderToday() {
         int[] c = counts(), t = todayStat();
-        TextView s = text("待学新词 " + c[1] + "    待复习 " + c[0] + "    已学 " + c[2] + " / " + c[3]);
-        s.setTextSize(16); add(s);
-        space(10);
-        add(text("今日：新词 " + t[0] + " / " + state.dailyNew + "    复习 " + t[1]));
-        space(16);
-        add(button("开始背新词", new View.OnClickListener() {
+        TextView greet = text("你好，今天也来记几个词吧");
+        greet.setTextSize(17); greet.setTextColor(C_TEXT); greet.setTypeface(Typeface.DEFAULT_BOLD);
+        add(greet);
+        space(14);
+
+        LinearLayout stats = new LinearLayout(this);
+        stats.setOrientation(LinearLayout.HORIZONTAL);
+        statCard(stats, String.valueOf(c[1]), "待学新词", C_PRIMARY);
+        statCard(stats, String.valueOf(c[0]), "待复习", C_AMBER);
+        statCard(stats, String.valueOf(c[2]), "已学习", C_GREEN);
+        add(stats);
+        space(12);
+
+        LinearLayout card = card();
+        card.addView(text("今日进度：新词 " + t[0] + " / " + state.dailyNew + "　复习 " + t[1]));
+        card.addView(text("当前词库：" + activeDeck().name + "（共 " + c[3] + " 词）"));
+        add(card);
+        space(4);
+
+        add(button("开始背新词", C_PRIMARY, new View.OnClickListener() {
             @Override public void onClick(View v) { start("study"); }
         }));
-        add(button("开始复习" + (c[0] > 0 ? "（" + c[0] + "）" : ""), new View.OnClickListener() {
-            @Override public void onClick(View v) { start("review"); }
-        }));
-        space(16);
-        add(text("背词：认识 → 1 天、6 天、按记忆因子递增；不认识 → 10 分钟后重现。"));
-        add(text("复习：忘记 / 模糊 / 记住了三档评分，按 SM-2 算法更新下次到期时间。"));
+        add(button("开始复习" + (c[0] > 0 ? "（" + c[0] + "）" : ""), C_AMBER,
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) { start("review"); }
+                }));
+        space(10);
+
+        LinearLayout tip = card();
+        TextView th = text("复习规则"); th.setTypeface(Typeface.DEFAULT_BOLD);
+        tip.addView(th);
+        tip.addView(text("认识 → 1 天、6 天、按记忆因子递增；不认识 → 10 分钟后重现。"));
+        tip.addView(text("复习按「忘记 / 模糊 / 记住了」评分，越熟悉间隔越长。"));
+        add(tip);
     }
 
     private void start(String type) {
@@ -367,92 +466,107 @@ public class MainActivity extends Activity {
         render();
     }
 
-    private void grade(int g) {
-        if (session == null || !session.revealed) return;
+    private void grade(int q) {
+        if (session == null || !session.revealed || session.pos >= session.queue.size()) return;
         Word w = session.queue.get(session.pos);
         Prog p = state.progress.get(w.id);
         int[] t = todayStat();
         if ("study".equals(session.type)) {
-            if (g == 5) {
-                Prog np = new Prog(); np.reps = 1; np.interval = 1; np.due = System.currentTimeMillis() + DAY;
+            if (q == 5) {
+                Prog np = new Prog(); np.ef = 2.5; np.reps = 1; np.interval = 1;
+                np.due = System.currentTimeMillis() + DAY; np.lastReview = System.currentTimeMillis();
                 state.progress.put(w.id, np); session.known++;
             } else {
-                Prog np = new Prog(); np.lapses = 1; np.due = System.currentTimeMillis();
+                Prog np = new Prog(); np.ef = 2.5; np.reps = 0; np.interval = 0; np.lapses = 1;
+                np.due = System.currentTimeMillis(); np.lastReview = System.currentTimeMillis();
                 state.progress.put(w.id, np); session.again++;
             }
             t[0]++;
         } else {
             if (p == null) { p = new Prog(); p.due = System.currentTimeMillis(); }
-            schedule(p, g); state.progress.put(w.id, p); t[1]++;
-            if (g == 1) session.again++; else if (g == 3) session.good++; else session.known++;
+            schedule(p, q); state.progress.put(w.id, p); t[1]++;
+            if (q == 1) session.again++; else if (q == 3) session.good++; else session.known++;
         }
-        save();
-        session.pos++;
-        session.revealed = false;
-        render();
+        save(); session.pos++; session.revealed = false; renderSession();
     }
 
     private void renderSession() {
         if (session == null) {
-            add(text("点击下面按钮开始" + ("study".equals(tab) ? "背新词" : "复习") + "。"));
-            space(12);
-            add(button("开始", new View.OnClickListener() {
+            LinearLayout c = card();
+            c.addView(text("选择开始背新词或复习，进入卡片学习。"));
+            c.addView(button("开始", C_PRIMARY, new View.OnClickListener() {
                 @Override public void onClick(View v) { start(tab); }
             }));
+            add(c);
             return;
         }
         if (session.pos >= session.queue.size()) {
-            add(text("本轮完成"));
-            add(text("共 " + session.queue.size() + " 词　记住 " + session.known + "　一般 " + session.good + "　需再练 " + session.again));
-            space(12);
-            add(button("再来一轮", new View.OnClickListener() {
-                @Override public void onClick(View v) { start(session.type); }
-            }));
-            add(button("返回今日", new View.OnClickListener() {
+            LinearLayout c = card();
+            TextView done = text("本轮完成！"); done.setTextSize(20); done.setTextColor(C_GREEN);
+            done.setTypeface(Typeface.DEFAULT_BOLD); c.addView(done);
+            c.addView(text("共 " + session.queue.size() + " 词　记住 " + session.known
+                    + "　一般 " + session.good + "　需再练 " + session.again));
+            c.addView(button("返回今日", C_PRIMARY, new View.OnClickListener() {
                 @Override public void onClick(View v) { session = null; tab = "today"; render(); }
             }));
+            add(c);
             return;
         }
         final Word w = session.queue.get(session.pos);
         Prog p = state.progress.get(w.id);
-        add(text((session.pos + 1) + " / " + session.queue.size()
-                + "    " + (p == null ? "新词" : "已学 " + p.reps + " 次 · 间隔 " + fmtDay(p.interval))));
-        TextView word = text(w.word); word.setTextSize(30); add(word);
-        add(text(w.phonetic == null ? "" : w.phonetic));
-        add(button("发音", new View.OnClickListener() {
+        LinearLayout c = card();
+        TextView meta = text((session.pos + 1) + " / " + session.queue.size() + "　"
+                + (p == null ? "新词" : "已学 " + p.reps + " 次 · 间隔 " + fmtDay(p.interval)));
+        meta.setTextSize(12); meta.setTextColor(C_TEXT2);
+        c.addView(meta);
+        TextView word = text(w.word);
+        word.setTextSize(34); word.setTextColor(C_TEXT); word.setTypeface(Typeface.DEFAULT_BOLD);
+        word.setGravity(Gravity.CENTER); c.addView(word);
+        TextView phon = text(w.phonetic == null ? "" : w.phonetic);
+        phon.setTextSize(15); phon.setTextColor(C_PRIMARY); phon.setGravity(Gravity.CENTER);
+        c.addView(phon);
+        spaceIn(c, 10);
+        c.addView(outlineButton("🔊 发音", C_PRIMARY, new View.OnClickListener() {
             @Override public void onClick(View v) {
-                if (tts != null) tts.speak(w.word, TextToSpeech.QUEUE_FLUSH, null, "word");
+                if (tts != null) tts.speak(w.word, TextToSpeech.QUEUE_FLUSH, null, "wid");
             }
         }));
-        space(10);
-        if (!session.revealed) {
-            add(button("显示释义", new View.OnClickListener() {
-                @Override public void onClick(View v) { session.revealed = true; render(); }
-            }));
-        } else {
-            add(text(w.meaning));
-            if (w.example != null && !w.example.isEmpty()) add(text(w.example));
-            space(10);
+        if (session.revealed) {
+            spaceIn(c, 14);
+            TextView mean = text(w.meaning); mean.setTextSize(18); mean.setTextColor(C_TEXT);
+            mean.setGravity(Gravity.CENTER); c.addView(mean);
+            if (w.example != null && !w.example.isEmpty()) {
+                TextView ex = text(w.example); ex.setTextSize(13); ex.setTextColor(C_TEXT2);
+                ex.setGravity(Gravity.CENTER); c.addView(ex);
+            }
+        }
+        add(c);
+        space(12);
+        if (session.revealed) {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             if ("study".equals(session.type)) {
-                Button b1 = button("不认识", new View.OnClickListener() { @Override public void onClick(View v) { grade(1); } });
-                Button b2 = button("认识", new View.OnClickListener() { @Override public void onClick(View v) { grade(5); } });
-                b1.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                b2.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                row.addView(b1); row.addView(b2);
+                gradButton(row, "不认识", C_RED, 1);
+                gradButton(row, "认识", C_GREEN, 5);
             } else {
-                String[] labels = {"忘记", "模糊", "记住了"};
-                final int[] qs = {1, 3, 5};
-                for (int i = 0; i < 3; i++) {
-                    final int q = qs[i];
-                    Button b = button(labels[i], new View.OnClickListener() { @Override public void onClick(View v) { grade(q); } });
-                    b.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                    row.addView(b);
-                }
+                gradButton(row, "忘记", C_RED, 1);
+                gradButton(row, "模糊", C_AMBER, 3);
+                gradButton(row, "记住了", C_GREEN, 5);
             }
             add(row);
+        } else {
+            add(button("显示释义", C_PRIMARY, new View.OnClickListener() {
+                @Override public void onClick(View v) { session.revealed = true; renderSession(); }
+            }));
         }
+    }
+
+    private void gradButton(LinearLayout row, String label, int color, final int q) {
+        Button b = button(label, color, new View.OnClickListener() {
+            @Override public void onClick(View v) { grade(q); }
+        });
+        b.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(b);
     }
 
     private void showInput(String title, String initial, final InputCallback cb) {
@@ -467,6 +581,7 @@ public class MainActivity extends Activity {
 
     private void renderDeck() {
         final Deck d = activeDeck();
+        LinearLayout top = card();
         Spinner sp = new Spinner(this);
         ArrayList<String> names = new ArrayList<String>();
         int idx = 0;
@@ -485,12 +600,18 @@ public class MainActivity extends Activity {
             }
             @Override public void onNothingSelected(AdapterView<?> parent) { }
         });
-        add(sp);
-        add(text("共 " + d.words.size() + " 词"));
-        space(8);
+        top.addView(sp);
+        top.addView(text("共 " + d.words.size() + " 词"));
+        add(top);
+        space(12);
 
-        LinearLayout row1 = new LinearLayout(this); row1.setOrientation(LinearLayout.HORIZONTAL);
-        Button bn = button("新建", new View.OnClickListener() {
+        add(button("📂 从 TXT 文件导入词库", C_PRIMARY, new View.OnClickListener() {
+            @Override public void onClick(View v) { pickTxtFile(); }
+        }));
+        space(12);
+
+        LinearLayout ops = new LinearLayout(this); ops.setOrientation(LinearLayout.HORIZONTAL);
+        Button bn = outlineButton("新建", C_PRIMARY, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 showInput("新词库名称", "", new InputCallback() {
                     @Override public void onInput(String s) {
@@ -501,49 +622,23 @@ public class MainActivity extends Activity {
                 });
             }
         });
-        Button br = button("重命名", new View.OnClickListener() {
+        Button br = outlineButton("重命名", C_PRIMARY, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 showInput("新名称", d.name, new InputCallback() {
                     @Override public void onInput(String s) { if (!s.trim().isEmpty()) { d.name = s.trim(); save(); renderDeck(); } }
                 });
             }
         });
-        Button bd = button("删除", new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                if (state.decks.size() == 1) { toast("至少保留一个词库"); return; }
-                new AlertDialog.Builder(MainActivity.this).setTitle("删除词库")
-                        .setMessage("删除「" + d.name + "」及其所有单词？不可撤销。")
-                        .setPositiveButton("删除", new DialogInterface.OnClickListener() {
-                            @Override public void onClick(DialogInterface diag, int which) {
-                                state.decks.remove(d); state.activeDeckId = state.decks.get(0).id; save(); renderDeck();
-                            }
-                        }).setNegativeButton("取消", null).show();
-            }
-        });
-        Button be = button("导出", new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                try {
-                    Intent send = new Intent(Intent.ACTION_SEND);
-                    send.setType("text/plain");
-                    send.putExtra(Intent.EXTRA_TEXT, toJsonForDeck(d).toString());
-                    startActivity(Intent.createChooser(send, "导出词库"));
-                } catch (Exception e) { toast("导出失败：" + e.getMessage()); }
-            }
-        });
-        Button[] bs = {bn, br, bd, be};
-        for (Button b : bs) {
-            b.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            row1.addView(b);
-        }
-        add(row1);
-        space(16);
+        ops.addView(bn); spaceIn(ops, 8); ops.addView(br);
+        add(ops);
+        space(12);
 
-        add(text("添加单词"));
+        LinearLine();
         final EditText ew = new EditText(this); ew.setHint("单词"); add(ew);
         final EditText ep = new EditText(this); ep.setHint("音标（可选）"); add(ep);
         final EditText em = new EditText(this); em.setHint("释义"); add(em);
         final EditText ee = new EditText(this); ee.setHint("例句（可选）"); add(ee);
-        add(button("添加", new View.OnClickListener() {
+        add(button("添加单词", C_GREEN, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 String w = ew.getText().toString().trim(), m = em.getText().toString().trim();
                 if (w.isEmpty() || m.isEmpty()) { toast("单词和释义不能为空"); return; }
@@ -551,33 +646,101 @@ public class MainActivity extends Activity {
                 save(); renderDeck();
             }
         }));
-        space(16);
+        space(12);
 
-        add(text("批量导入（每行一词：单词,音标,释义,例句）"));
-        final EditText bulk = new EditText(this); bulk.setLines(4); add(bulk);
-        add(button("导入文本", new View.OnClickListener() {
+        LinearLine();
+        final EditText bulk = new EditText(this); bulk.setHint("每行一词：术语|音标|释义|例句"); bulk.setLines(4); add(bulk);
+        add(button("导入粘贴文本", C_PRIMARY, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 ArrayList<Word> ws = parseBulk(bulk.getText().toString());
+                if (ws.isEmpty()) { toast("未识别到有效词条"); return; }
                 d.words.addAll(ws); save(); renderDeck(); toast("已导入 " + ws.size() + " 词");
             }
         }));
         space(12);
+        add(button("导出词库 / 清空数据见统计页", C_TEXT2, new View.OnClickListener() {
+            @Override public void onClick(View v) { tab = "stats"; render(); }
+        }));
+    }
 
-        add(text("单词列表"));
-        int max = Math.min(120, d.words.size());
-        for (int i = 0; i < max; i++) {
-            final Word w = d.words.get(i);
-            LinearLayout r = new LinearLayout(this); r.setOrientation(LinearLayout.HORIZONTAL);
-            TextView tv = text(w.word + "  " + w.meaning);
-            tv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            Button del = button("删除", new View.OnClickListener() {
-                @Override public void onClick(View v) {
-                    d.words.remove(w); state.progress.remove(w.id); save(); renderDeck();
-                }
-            });
-            r.addView(tv); r.addView(del); add(r);
+    private void pickTxtFile() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, REQ_PICK_TXT);
+        } catch (Exception e) {
+            toast("无法打开文件选择器：" + e.getMessage());
         }
-        if (d.words.size() > max) add(text("仅显示前 " + max + " 词"));
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_PICK_TXT || resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        String raw;
+        try { raw = readUri(uri); }
+        catch (Exception e) { toast("读取文件失败：" + e.getMessage()); return; }
+        final ArrayList<Word> ws = parseBulk(raw);
+        if (ws.isEmpty()) { toast("未识别到词条，请检查 txt 格式"); return; }
+        pendingImport = ws;
+        String name = displayName(uri);
+        pendingImportName = name == null ? "导入词库" : name.replaceAll("\\.txt$", "");
+        new AlertDialog.Builder(this)
+                .setTitle("导入 " + ws.size() + " 条到词库")
+                .setMessage("文件：" + (name == null ? "未知" : name) + "\n每行格式：术语|音标|释义|例句")
+                .setPositiveButton("导入当前词库", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) { doImport(false); }
+                })
+                .setNeutralButton("新建词库并导入", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) { doImport(true); }
+                })
+                .setNegativeButton("取消", null).show();
+    }
+
+    private void doImport(boolean createNew) {
+        if (pendingImport == null) return;
+        Deck target;
+        if (createNew) {
+            target = new Deck("d" + System.currentTimeMillis(), pendingImportName);
+            state.decks.add(target);
+            state.activeDeckId = target.id;
+        } else {
+            target = activeDeck();
+        }
+        target.words.addAll(pendingImport);
+        pendingImport = null;
+        save(); renderDeck();
+        toast("已导入 " + target.words.size() + " 词到「" + target.name + "」");
+    }
+
+    private String readUri(Uri uri) throws Exception {
+        InputStream is = getContentResolver().openInputStream(uri);
+        if (is == null) throw new Exception("无法打开文件");
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
+        is.close();
+        byte[] bytes = bos.toByteArray();
+        int off = 0;
+        if (bytes.length >= 3 && (bytes[0] & 0xFF) == 0xEF && (bytes[1] & 0xFF) == 0xBB && (bytes[2] & 0xFF) == 0xBF) off = 3;
+        return new String(bytes, off, bytes.length - off, "UTF-8");
+    }
+
+    private String displayName(Uri uri) {
+        Cursor c = null;
+        try {
+            c = getContentResolver().query(uri, null, null, null, null);
+            if (c != null && c.moveToFirst()) {
+                int i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (i >= 0) return c.getString(i);
+            }
+        } catch (Exception ignored) { }
+        finally { if (c != null) c.close(); }
+        return uri.getLastPathSegment();
     }
 
     private JSONObject toJsonForDeck(Deck d) throws Exception {
@@ -601,7 +764,10 @@ public class MainActivity extends Activity {
         for (String line : lines) {
             String s = line.trim();
             if (s.isEmpty()) continue;
-            String[] a = s.split("[\\t|,]+");
+            String[] a;
+            if (s.indexOf('|') >= 0) a = s.split("\\s*\\|\\s*");
+            else if (s.indexOf('\t') >= 0) a = s.split("\\s*\\t\\s*");
+            else a = s.split("\\s*,\\s*");
             if (a.length >= 2 && !a[0].trim().isEmpty() && !a[1].trim().isEmpty()) {
                 String p = a[1].trim(), m, e;
                 if (p.startsWith("/")) {
@@ -630,12 +796,24 @@ public class MainActivity extends Activity {
             else mastered++;
         }
         double avg = n == 0 ? 1 : Math.max(1, sum / n);
-        add(text("当前词库：" + d.name + "　平均复习间隔：" + fmtDay((int) Math.round(avg))));
-        add(text("新词 " + fresh + "　学习中 " + learning + "　熟悉 " + familiar + "　已掌握 " + mastered));
-        space(10);
-        content.addView(new CurveView(this, avg));
-        space(10);
-        add(button("导出全部数据", new View.OnClickListener() {
+
+        LinearLayout cards = new LinearLayout(this);
+        cards.setOrientation(LinearLayout.HORIZONTAL);
+        statCard(cards, String.valueOf(fresh), "新词", C_TEXT2);
+        statCard(cards, String.valueOf(learning), "学习中", C_PRIMARY);
+        statCard(cards, String.valueOf(familiar), "熟悉", C_AMBER);
+        statCard(cards, String.valueOf(mastered), "已掌握", C_GREEN);
+        add(cards);
+        space(12);
+
+        LinearLayout c = card();
+        c.addView(text("当前词库：" + d.name));
+        c.addView(text("平均复习间隔：" + fmtDay((int) Math.round(avg))));
+        c.addView(new CurveView(this, avg));
+        add(c);
+        space(12);
+
+        add(button("导出全部数据", C_PRIMARY, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 try {
                     Intent send = new Intent(Intent.ACTION_SEND);
@@ -645,7 +823,7 @@ public class MainActivity extends Activity {
                 } catch (Exception e) { toast("导出失败：" + e.getMessage()); }
             }
         }));
-        add(button("清空本地数据", new View.OnClickListener() {
+        add(button("清空本地数据", C_RED, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 new AlertDialog.Builder(MainActivity.this).setTitle("清空数据")
                         .setMessage("清空所有词库、进度和统计？不可撤销，建议先导出备份。")
@@ -657,6 +835,75 @@ public class MainActivity extends Activity {
             }
         }));
     }
+
+    private void add(View v) { content.addView(v); }
+    private void space(int dp) {
+        View v = new View(this);
+        v.setLayoutParams(new LinearLayout.LayoutParams(1, dip(dp)));
+        add(v);
+    }
+    private void spaceIn(LinearLayout parent, int dp) {
+        View v = new View(this);
+        v.setLayoutParams(new LinearLayout.LayoutParams(1, dip(dp)));
+        parent.addView(v);
+    }
+    private TextView text(String s) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(14);
+        t.setTextColor(C_TEXT);
+        return t;
+    }
+    private LinearLayout card() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(C_CARD);
+        gd.setCornerRadius(dip(16));
+        gd.setStroke(dip(1), C_LINE);
+        c.setBackground(gd);
+        if (android.os.Build.VERSION.SDK_INT >= 21) c.setElevation(dip(2));
+        c.setPadding(dip(16), dip(16), dip(16), dip(16));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, 0, 0, dip(12));
+        c.setLayoutParams(lp);
+        return c;
+    }
+    private void LinearLine() { space(6); }
+    private Button button(String s, int color, View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(s);
+        b.setTextColor(Color.WHITE);
+        b.setTextSize(14);
+        b.setAllCaps(false);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(color);
+        gd.setCornerRadius(dip(12));
+        b.setBackground(gd);
+        b.setPadding(dip(12), dip(10), dip(12), dip(10));
+        b.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        b.setOnClickListener(l);
+        return b;
+    }
+    private Button outlineButton(String s, int color, View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(s);
+        b.setTextColor(color);
+        b.setTextSize(13);
+        b.setAllCaps(false);
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(Color.WHITE);
+        gd.setCornerRadius(dip(12));
+        gd.setStroke(dip(1), color);
+        b.setBackground(gd);
+        b.setPadding(dip(12), dip(8), dip(12), dip(8));
+        b.setOnClickListener(l);
+        return b;
+    }
+    private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
 
     class CurveView extends View {
         private double avg;
@@ -671,12 +918,12 @@ public class MainActivity extends Activity {
             super.onDraw(canvas);
             int w = getWidth(), h = getHeight();
             if (w <= 0 || h <= 0) return;
-            int left = dip(28), bottom = h - dip(22), top = dip(10);
-            paint.setColor(Color.LTGRAY); paint.setStyle(Paint.Style.STROKE);
+            int left = dip(28), bottom = h - dip(22), top = dip(16);
+            paint.setColor(C_LINE); paint.setStyle(Paint.Style.STROKE);
             canvas.drawLine(left, bottom, w - dip(8), bottom, paint);
             canvas.drawLine(left, top, left, bottom, paint);
             int[] days = {0, 1, 2, 4, 7, 15, 30};
-            paint.setColor(Color.BLUE); paint.setStrokeWidth(dip(2));
+            paint.setColor(C_PRIMARY); paint.setStrokeWidth(dip(2));
             float prevX = -1, prevY = -1;
             for (int i = 0; i < days.length; i++) {
                 double ret = Math.exp(-days[i] / avg) * 100;
@@ -684,11 +931,15 @@ public class MainActivity extends Activity {
                 float y = (float) (bottom - ret / 100.0 * (bottom - top));
                 if (i > 0) canvas.drawLine(prevX, prevY, x, y, paint);
                 canvas.drawCircle(x, y, dip(3), paint);
-                paint.setColor(Color.GRAY); paint.setStyle(Paint.Style.FILL);
+                paint.setColor(C_TEXT2); paint.setStyle(Paint.Style.FILL);
                 canvas.drawText(days[i] + "d", x - dip(8), h - dip(6), paint);
-                paint.setColor(Color.BLUE); paint.setStyle(Paint.Style.STROKE);
+                paint.setColor(C_PRIMARY); paint.setStyle(Paint.Style.STROKE);
                 prevX = x; prevY = y;
             }
+        }
+        @Override protected void onMeasure(int wm, int hm) {
+            super.onMeasure(wm, hm);
+            setMeasuredDimension(getMeasuredWidth(), dip(130));
         }
     }
 }
