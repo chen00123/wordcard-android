@@ -101,6 +101,8 @@ public class MainActivity extends Activity {
         HashMap<String, Prog> progress = new HashMap<String, Prog>();
         HashMap<String, int[]> stats = new HashMap<String, int[]>();
         int dailyNew = 10;
+        String accent = "us";
+        float speechRate = 1.0f;
     }
     interface InputCallback { void onInput(String value); }
 
@@ -134,7 +136,7 @@ public class MainActivity extends Activity {
         state = load();
         tts = new TextToSpeech(this, new TextToSpeech.OnInitListener() {
             @Override public void onInit(int status) {
-                if (status == TextToSpeech.SUCCESS) tts.setLanguage(Locale.US);
+                if (status == TextToSpeech.SUCCESS) applyTtsConfig();
             }
         });
 
@@ -210,6 +212,21 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
+    private void applyTtsConfig() {
+        if (tts == null) return;
+        Locale loc = "uk".equals(state.accent) ? Locale.UK : Locale.US;
+        int avail = tts.isLanguageAvailable(loc);
+        if (avail < 0) loc = Locale.US;
+        tts.setLanguage(loc);
+        tts.setSpeechRate(state.speechRate);
+    }
+
+    private void speak(String s) {
+        if (tts == null || s == null || s.trim().isEmpty()) return;
+        applyTtsConfig();
+        tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "wordcard");
+    }
+
     private int dip(int dp) { return (int) (dp * getResources().getDisplayMetrics().density); }
 
     private AppState defaults() {
@@ -268,7 +285,11 @@ public class MainActivity extends Activity {
             a.put(e.getValue()[0]); a.put(e.getValue()[1]); sj.put(e.getKey(), a);
         }
         o.put("stats", sj);
-        JSONObject set = new JSONObject(); set.put("dailyNew", s.dailyNew); o.put("settings", set);
+        JSONObject set = new JSONObject();
+        set.put("dailyNew", s.dailyNew);
+        set.put("accent", s.accent);
+        set.put("speechRate", s.speechRate);
+        o.put("settings", set);
         return o;
     }
 
@@ -313,7 +334,11 @@ public class MainActivity extends Activity {
             }
         }
         JSONObject set = o.optJSONObject("settings");
-        if (set != null) s.dailyNew = set.optInt("dailyNew", 10);
+        if (set != null) {
+            s.dailyNew = set.optInt("dailyNew", 10);
+            s.accent = set.optString("accent", "us");
+            s.speechRate = (float) set.optDouble("speechRate", 1.0);
+        }
         return s;
     }
 
@@ -439,6 +464,38 @@ public class MainActivity extends Activity {
         tip.addView(text("认识 → 1 天、6 天、按记忆因子递增；不认识 → 10 分钟后重现。"));
         tip.addView(text("复习按「忘记 / 模糊 / 记住了」评分，越熟悉间隔越长。"));
         add(tip);
+        space(4);
+
+        LinearLayout sound = card();
+        TextView sh = text("🔊 发音设置"); sh.setTypeface(Typeface.DEFAULT_BOLD);
+        sound.addView(sh);
+        sound.addView(text("口音（点卡片上的音标 / 例句即可朗读）"));
+        LinearLayout accentRow = new LinearLayout(this); accentRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button bus = outlineButton("美式 en-US", C_PRIMARY, new View.OnClickListener() {
+            @Override public void onClick(View v) { state.accent = "us"; save(); applyTtsConfig(); toast("已切换美式发音"); speak("American accent"); }
+        });
+        Button buk = outlineButton("英式 en-GB", C_PRIMARY, new View.OnClickListener() {
+            @Override public void onClick(View v) { state.accent = "uk"; save(); applyTtsConfig(); toast("已切换英式发音"); speak("British accent"); }
+        });
+        bus.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        buk.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        accentRow.addView(bus); spaceIn(accentRow, 8); accentRow.addView(buk);
+        sound.addView(accentRow);
+        spaceIn(sound, 10);
+        sound.addView(text("语速"));
+        LinearLayout rateRow = new LinearLayout(this); rateRow.setOrientation(LinearLayout.HORIZONTAL);
+        String[] rateLabels = {"慢速 0.7x", "正常 1.0x", "快速 1.3x"};
+        final float[] rateValues = {0.7f, 1.0f, 1.3f};
+        for (int i = 0; i < rateLabels.length; i++) {
+            final float rv = rateValues[i];
+            Button rb = outlineButton(rateLabels[i], C_PRIMARY, new View.OnClickListener() {
+                @Override public void onClick(View v) { state.speechRate = rv; save(); applyTtsConfig(); toast("语速已设为 " + rv + "x"); speak("Speech rate"); }
+            });
+            rb.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            rateRow.addView(rb);
+        }
+        sound.addView(rateRow);
+        add(sound);
     }
 
     private void start(String type) {
@@ -522,22 +579,29 @@ public class MainActivity extends Activity {
         TextView word = text(w.word);
         word.setTextSize(34); word.setTextColor(C_TEXT); word.setTypeface(Typeface.DEFAULT_BOLD);
         word.setGravity(Gravity.CENTER); c.addView(word);
-        TextView phon = text(w.phonetic == null ? "" : w.phonetic);
+        final String wordText = w.word;
+        TextView phon = text(w.phonetic == null || w.phonetic.isEmpty() ? "（暂无音标）" : w.phonetic);
         phon.setTextSize(15); phon.setTextColor(C_PRIMARY); phon.setGravity(Gravity.CENTER);
+        phon.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { speak(wordText); }
+        });
         c.addView(phon);
         spaceIn(c, 10);
-        c.addView(outlineButton("🔊 发音", C_PRIMARY, new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                if (tts != null) tts.speak(w.word, TextToSpeech.QUEUE_FLUSH, null, "wid");
-            }
+        c.addView(outlineButton("🔊 发音（点音标也可听）", C_PRIMARY, new View.OnClickListener() {
+            @Override public void onClick(View v) { speak(wordText); }
         }));
         if (session.revealed) {
             spaceIn(c, 14);
             TextView mean = text(w.meaning); mean.setTextSize(18); mean.setTextColor(C_TEXT);
             mean.setGravity(Gravity.CENTER); c.addView(mean);
             if (w.example != null && !w.example.isEmpty()) {
-                TextView ex = text(w.example); ex.setTextSize(13); ex.setTextColor(C_TEXT2);
-                ex.setGravity(Gravity.CENTER); c.addView(ex);
+                final String exText = w.example;
+                TextView ex = text(w.example + "  🔊 点此朗读");
+                ex.setTextSize(13); ex.setTextColor(C_PRIMARY); ex.setGravity(Gravity.CENTER);
+                ex.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { speak(exText); }
+                });
+                c.addView(ex);
             }
         }
         add(c);
