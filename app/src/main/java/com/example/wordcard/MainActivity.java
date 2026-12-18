@@ -310,7 +310,7 @@ public class MainActivity extends Activity {
             p.due = System.currentTimeMillis() + 10 * 60000L;
         } else {
             p.reps++;
-            p.interval = p.reps == 1 ? 1 : p.reps == 2 ? 6 : Math.round((p.interval < 1 ? 1 : p.interval) * p.ef);
+            p.interval = p.reps == 1 ? 1 : p.reps == 2 ? 6 : (int) Math.round((p.interval < 1 ? 1 : p.interval) * p.ef);
             p.due = System.currentTimeMillis() + p.interval * DAY;
         }
     }
