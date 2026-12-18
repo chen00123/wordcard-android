@@ -100,6 +100,7 @@ public class MainActivity extends Activity {
         ArrayList<Word> queue = new ArrayList<Word>();
         int pos = 0;
         boolean revealed = false;
+        HashMap<String, Integer> grades = new HashMap<String, Integer>();
         int again = 0, good = 0, known = 0;
         Session(String type) { this.type = type; }
     }
@@ -651,8 +652,9 @@ public class MainActivity extends Activity {
     }
 
     private void grade(int q) {
-        if (session == null || !session.revealed || session.pos >= session.queue.size()) return;
+        if (session == null || session.pos >= session.queue.size()) return;
         Word w = session.queue.get(session.pos);
+        if (session.grades.containsKey(w.id)) return; // 已评分，避免重复计数
         Prog p = state.progress.get(w.id);
         int[] t = todayStat();
         if ("study".equals(session.type)) {
@@ -671,7 +673,21 @@ public class MainActivity extends Activity {
             schedule(p, q); state.progress.put(w.id, p); t[1]++;
             if (q == 1) session.again++; else if (q == 3) session.good++; else session.known++;
         }
-        save(); session.pos++; session.revealed = false; render();
+        // 记录本词评分并直接显示对应中文；不自动翻页，由「上一个/下一个」控制
+        session.grades.put(w.id, q);
+        session.revealed = true;
+        save();
+        render();
+    }
+
+    private void move(int delta) {
+        if (session == null) return;
+        int next = session.pos + delta;
+        if (next < 0) { toast("已经是第一个"); return; }
+        if (next > session.queue.size()) { toast("已经是最后一个"); return; }
+        session.pos = next;
+        session.revealed = session.grades.containsKey(session.queue.get(Math.min(next, session.queue.size() - 1)).id);
+        render();
     }
 
     private void renderSession() {
@@ -690,13 +706,23 @@ public class MainActivity extends Activity {
             done.setTypeface(Typeface.DEFAULT_BOLD); c.addView(done);
             c.addView(text("共 " + session.queue.size() + " 词　记住 " + session.known
                     + "　一般 " + session.good + "　需再练 " + session.again));
-            c.addView(button("返回今日", C_PRIMARY, new View.OnClickListener() {
-                @Override public void onClick(View v) { session = null; tab = "today"; render(); }
-            }));
             add(c);
+            LinearLayout doneNav = new LinearLayout(this);
+            doneNav.setOrientation(LinearLayout.HORIZONTAL);
+            Button backLast = outlineButton("← 上一张", C_PRIMARY, new View.OnClickListener() {
+                @Override public void onClick(View v) { move(-1); }
+            });
+            Button backToday = button("返回今日", C_PRIMARY, new View.OnClickListener() {
+                @Override public void onClick(View v) { session = null; tab = "today"; render(); }
+            });
+            backLast.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            backToday.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            doneNav.addView(backLast); doneNav.addView(backToday);
+            add(doneNav);
             return;
         }
         final Word w = session.queue.get(session.pos);
+        final boolean graded = session.grades.containsKey(w.id);
         Prog p = state.progress.get(w.id);
         LinearLayout c = card();
         TextView meta = text((session.pos + 1) + " / " + session.queue.size() + "　"
@@ -717,8 +743,11 @@ public class MainActivity extends Activity {
         c.addView(outlineButton("🔊 发音（点音标也可听）", C_PRIMARY, new View.OnClickListener() {
             @Override public void onClick(View v) { speak(wordText); }
         }));
-        if (session.revealed) {
+        if (graded) {
             spaceIn(c, 14);
+            TextView tag = text("── 释义 ──"); tag.setTextSize(12); tag.setTextColor(C_TEXT2);
+            tag.setGravity(Gravity.CENTER); c.addView(tag);
+            spaceIn(c, 6);
             TextView mean = text(w.meaning); mean.setTextSize(18); mean.setTextColor(C_TEXT);
             mean.setGravity(Gravity.CENTER); c.addView(mean);
             if (w.example != null && !w.example.isEmpty()) {
@@ -733,23 +762,38 @@ public class MainActivity extends Activity {
         }
         add(c);
         space(12);
-        if (session.revealed) {
+
+        // 未评分：先给出「认识 / 不认识」（认识在左）；评分后不再重复显示
+        if (!graded) {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             if ("study".equals(session.type)) {
-                gradButton(row, "不认识", C_RED, 1);
                 gradButton(row, "认识", C_GREEN, 5);
+                gradButton(row, "不认识", C_RED, 1);
             } else {
-                gradButton(row, "忘记", C_RED, 1);
-                gradButton(row, "模糊", C_AMBER, 3);
                 gradButton(row, "记住了", C_GREEN, 5);
+                gradButton(row, "模糊", C_AMBER, 3);
+                gradButton(row, "忘记", C_RED, 1);
             }
             add(row);
-        } else {
-            add(button("显示释义", C_PRIMARY, new View.OnClickListener() {
-                @Override public void onClick(View v) { session.revealed = true; renderSession(); }
-            }));
+            space(10);
         }
+
+        // 始终提供手动翻页
+        LinearLayout nav = new LinearLayout(this);
+        nav.setOrientation(LinearLayout.HORIZONTAL);
+        Button prev = outlineButton("← 上一个", C_PRIMARY, new View.OnClickListener() {
+            @Override public void onClick(View v) { move(-1); }
+        });
+        Button next = outlineButton("下一个 →", C_PRIMARY, new View.OnClickListener() {
+            @Override public void onClick(View v) { move(1); }
+        });
+        prev.setEnabled(session.pos > 0);
+        next.setEnabled(true);
+        prev.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        next.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        nav.addView(prev); nav.addView(next);
+        add(nav);
     }
 
     private void gradButton(LinearLayout row, String label, int color, final int q) {
